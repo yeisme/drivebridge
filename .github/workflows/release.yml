@@ -1,0 +1,95 @@
+name: DriveBridge Release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  snapshot:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: yeisme/cli-kit
+          path: .release-deps/cli-kit
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: yeisme/aigora
+          path: .release-deps/aigora
+          token: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.sum
+      - name: Point local-only dependencies at checked out sources
+        run: |
+          go mod edit -replace=github.com/yeisme/cli-kit=./.release-deps/cli-kit
+          go mod edit -replace=github.com/yeisme/judgment-sdk=./.release-deps/aigora/sdk/judgment/go
+      - uses: goreleaser/goreleaser-action@v7
+        with:
+          distribution: goreleaser
+          version: v2.13.2
+          args: release --snapshot --clean --skip=publish
+  release:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: yeisme/cli-kit
+          path: .release-deps/cli-kit
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: yeisme/aigora
+          path: .release-deps/aigora
+          token: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.sum
+      - name: Point local-only dependencies at checked out sources
+        run: |
+          go mod edit -replace=github.com/yeisme/cli-kit=./.release-deps/cli-kit
+          go mod edit -replace=github.com/yeisme/judgment-sdk=./.release-deps/aigora/sdk/judgment/go
+      - name: Verify Go release builds
+        run: |
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o "$RUNNER_TEMP/drivebridge-linux-amd64" ./cmd/drivebridge
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -o "$RUNNER_TEMP/drivebridge-darwin-arm64" ./cmd/drivebridge
+      - uses: goreleaser/goreleaser-action@v7
+        with:
+          distribution: goreleaser
+          version: v2.13.2
+          args: release --clean
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Notify public distribution mirror
+        if: vars.PUBLIC_DIST_ENABLED == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.DIST_SYNC_TOKEN }}
+        run: |
+          if [[ -n "${GH_TOKEN:-}" ]]; then
+            gh api repos/yeisme/yeisme-dist/dispatches -f event_type=product-release -f 'client_payload[product]=drivebridge'
+          else
+            echo 'Public mirror dispatch skipped: DIST_SYNC_TOKEN is not configured.'
+          fi
